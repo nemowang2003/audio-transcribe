@@ -1,5 +1,6 @@
 import contextlib
 import io
+import sys
 import tempfile
 import unittest
 import wave
@@ -42,7 +43,13 @@ class TranscribeTests(unittest.TestCase):
         runtime = SimpleNamespace(
             get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda _: {"float16"}
         )
-        with patch.dict("sys.modules", {"ctranslate2": runtime}):
+        with (
+            patch.dict("sys.modules", {"ctranslate2": runtime}),
+            patch("ctypes.CDLL"),
+        ):
+            for mode in ("auto", "default"):
+                self.assertEqual(compute_type_for("cuda", mode), mode)
+                self.assertEqual(compute_type_for("cpu", mode), mode)
             self.assertEqual(compute_type_for(), "float16")
             with self.assertRaisesRegex(RuntimeError, "unsupported CUDA compute type"):
                 compute_type_for("cuda", "int8")
@@ -117,3 +124,33 @@ class TranscribeTests(unittest.TestCase):
                             cli.run(args)
                         run.assert_not_called()
                         self.assertEqual(audio.read_bytes(), b"original recording")
+
+    def test_unsupported_cpu_type_fails_before_model_resolution(self):
+        runtime = SimpleNamespace(get_supported_compute_types=lambda _: {"int8"})
+        with (
+            patch.dict(
+                "sys.modules",
+                {"ctranslate2": runtime, "faster_whisper": SimpleNamespace(WhisperModel=object)},
+            ),
+            patch("audio_transcribe.sdk.resolve") as resolve,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "unsupported CPU compute type"):
+                Transcriber(device="cpu", compute_type="float16")
+            resolve.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux CUDA runtime")
+    def test_missing_cublas_fails_before_model_resolution(self):
+        runtime = SimpleNamespace(
+            get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda _: {"float16"}
+        )
+        with (
+            patch.dict(
+                "sys.modules",
+                {"ctranslate2": runtime, "faster_whisper": SimpleNamespace(WhisperModel=object)},
+            ),
+            patch("ctypes.CDLL", side_effect=OSError("missing libcublas")),
+            patch("audio_transcribe.sdk.resolve") as resolve,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "libcublas"):
+                Transcriber()
+            resolve.assert_not_called()

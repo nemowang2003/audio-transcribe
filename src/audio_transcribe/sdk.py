@@ -1,6 +1,7 @@
 """Reusable transcription API; runtime imports stay lazy."""
 
 import gc
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,18 +25,23 @@ class Transcript:
 def compute_type_for(device: str = "cuda", compute_type: str | None = None) -> str:
     if device not in ("cuda", "cpu"):
         raise ValueError(f"unsupported device: {device}; use cuda or cpu")
-    if device == "cpu":
-        return compute_type or "int8"
     import ctranslate2
 
+    selected = compute_type or ("int8" if device == "cpu" else "float16")
     try:
-        if ctranslate2.get_cuda_device_count() < 1:
+        if device == "cuda" and ctranslate2.get_cuda_device_count() < 1:
             raise RuntimeError("no CUDA device")
-        supported = ctranslate2.get_supported_compute_types("cuda")
-        selected = compute_type or "float16"
-        if selected not in supported:
-            raise RuntimeError(f"unsupported CUDA compute type: {selected}")
+        supported = ctranslate2.get_supported_compute_types(device)
+        if selected not in ("auto", "default") and selected not in supported:
+            raise RuntimeError(f"unsupported {device.upper()} compute type: {selected}")
+        if device == "cuda" and sys.platform.startswith("linux"):
+            # The locked Linux wheel loads cuBLAS lazily, after device detection.
+            import ctypes
+
+            ctypes.CDLL("libcublas.so.12")
     except (RuntimeError, OSError) as error:
+        if device == "cpu":
+            raise
         raise RuntimeError(
             f"no usable acceleration found (CUDA): {error}; explicitly use --device cpu to allow CPU"
         ) from error

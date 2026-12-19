@@ -25,6 +25,7 @@
     uv2nix,
     pyproject-build-systems,
   }: let
+    withDrivers = libs: "${libs}:/run/opengl-driver/lib:/usr/lib/wsl/lib";
     systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin"];
     each-system = nixpkgs.lib.genAttrs systems;
     workspace = uv2nix.lib.workspace.loadWorkspace {workspaceRoot = self;};
@@ -64,7 +65,7 @@
           # mkApplication symlinks the entry point into the immutable virtualenv.
           rm "$out/bin/audio-transcribe"
           makeWrapper ${virtualenv}/bin/audio-transcribe "$out/bin/audio-transcribe" \
-            --prefix LD_LIBRARY_PATH : "${runtime-path}:/run/opengl-driver/lib:/usr/lib/wsl/lib"
+            --prefix LD_LIBRARY_PATH : "${withDrivers runtime-path}"
         '';
         passthru =
           (old.passthru or {})
@@ -111,19 +112,27 @@
     });
     devShells = each-system (system: let
       pkgs = import nixpkgs {inherit system;};
-    in {
-      default = pkgs.mkShell {
-        packages = [pkgs.uv pkgs.python314];
-        env =
-          {
-            UV_PYTHON = pkgs.python314.interpreter;
-            UV_PYTHON_DOWNLOADS = "never";
-          }
-          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [pkgs.stdenv.cc.cc.lib pkgs.zlib];
-          };
-      };
-    });
+      mkShell = cuda:
+        pkgs.mkShell {
+          packages = [pkgs.uv pkgs.python314];
+          env =
+            {
+              UV_PYTHON = pkgs.python314.interpreter;
+              UV_PYTHON_DOWNLOADS = "never";
+            }
+            // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+              LD_LIBRARY_PATH =
+                pkgs.lib.makeLibraryPath [pkgs.stdenv.cc.cc.lib pkgs.zlib]
+                + pkgs.lib.optionalString cuda ":${withDrivers self.packages.${system}.cuda.cuda-library-path}";
+            };
+        };
+    in
+      {
+        default = mkShell false;
+      }
+      // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        cuda = mkShell true;
+      });
     formatter = each-system (system: nixpkgs.legacyPackages.${system}.alejandra);
   };
 }
