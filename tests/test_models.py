@@ -4,7 +4,6 @@ import time
 import unittest
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from audio_transcribe import models
@@ -71,19 +70,13 @@ class ModelTests(unittest.TestCase):
                 with (
                     self.subTest(download=download),
                     patch.object(models, "registered_models", return_value={}),
-                    patch.dict(
-                        "sys.modules",
-                        {
-                            "faster_whisper.utils": SimpleNamespace(
-                                download_model=lambda *args, **kwargs: str(snapshot)
-                            ),
-                        },
-                    ),
+                    patch("huggingface_hub.snapshot_download", return_value=str(snapshot)) as fetch,
                 ):
                     with self.assertRaisesRegex(ValueError, "incomplete Whisper model"):
                         models.resolve("large-v3", download=download)
                     make_model(snapshot)
                     self.assertEqual(models.resolve("large-v3", download=download), snapshot)
+                    self.assertEqual(fetch.call_args.kwargs["local_files_only"], not download)
                     (snapshot / "model.bin").unlink()
 
     def test_concurrent_imports_preserve_all_registrations(self):
@@ -159,3 +152,36 @@ class ModelTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "models.json"):
                         models.register("new", model)
                     self.assertEqual(target.read_text(), data)
+
+    def test_force_download_fetches_once_from_a_cold_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            snapshot = make_model(root / "snapshot")
+            for name, repo in (
+                ("large-v3", "Systran/faster-whisper-large-v3"),
+                ("org/repo", "org/repo"),
+            ):
+                with (
+                    self.subTest(name=name),
+                    patch.object(models, "registered_models", return_value={}),
+                    patch("huggingface_hub.snapshot_download", return_value=str(snapshot)) as fetch,
+                ):
+                    self.assertEqual(models.resolve(name, root=root, force=True), snapshot)
+                    fetch.assert_called_once()
+                    self.assertEqual(fetch.call_args.args[0], repo)
+                    self.assertTrue(fetch.call_args.kwargs["force_download"])
+                    self.assertEqual(fetch.call_args.kwargs["cache_dir"], str(root))
+
+    def test_force_rejects_local_sources_and_offline_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            model = make_model(Path(temp))
+            with (
+                patch.object(models, "registered_models", return_value={"large-v3": str(model)}),
+                patch("huggingface_hub.snapshot_download") as fetch,
+            ):
+                for source in ("large-v3", str(model)):
+                    with self.subTest(source=source), self.assertRaisesRegex(ValueError, "remote"):
+                        models.resolve(source, force=True)
+                with self.assertRaisesRegex(ValueError, "offline"):
+                    models.resolve("org/repo", force=True, download=False)
+                fetch.assert_not_called()

@@ -126,37 +126,40 @@ def resolve(
     download: bool = True,
     force: bool = False,
 ) -> Path:
+    if force and not download:
+        raise ValueError("cannot force a download in offline mode")
     source = registered_models().get(model, model)
     path = Path(source).expanduser()
     if path.is_dir():
+        if force:
+            raise ValueError("--force requires a remote model ID, not a local directory or alias")
         return validate_model(path)
-    if source.startswith(("/", "./", "../", "~")):
+    if path.is_absolute() or source.startswith(("./", "../", "~")):
         raise ValueError(f"Whisper model directory does not exist: {source}")
-    from faster_whisper.utils import download_model
 
-    resolved = Path(
-        download_model(source, cache_dir=str(root or cache_dir()), local_files_only=not download)
+    from huggingface_hub import snapshot_download
+
+    if "/" in source:
+        repo_id = source
+    else:
+        # faster-whisper exposes no public name-to-repo lookup without downloading.
+        from faster_whisper.utils import _MODELS
+
+        if source not in _MODELS:
+            raise ValueError(f"unknown Whisper model: {source}; use a supported size or org/repo")
+        repo_id = _MODELS[source]
+
+    snapshot = snapshot_download(
+        repo_id,
+        cache_dir=str(root or cache_dir()),
+        local_files_only=not download,
+        force_download=force,
+        allow_patterns=[
+            "config.json",
+            "preprocessor_config.json",
+            "model.bin",
+            "tokenizer.json",
+            "vocabulary.*",
+        ],
     )
-    if force:
-        from huggingface_hub import snapshot_download
-
-        repo_id = (
-            source
-            if "/" in source
-            else resolved.parents[1].name.removeprefix("models--").replace("--", "/")
-        )
-        resolved = Path(
-            snapshot_download(
-                repo_id,
-                cache_dir=str(root or cache_dir()),
-                force_download=True,
-                allow_patterns=[
-                    "config.json",
-                    "preprocessor_config.json",
-                    "model.bin",
-                    "tokenizer.json",
-                    "vocabulary.*",
-                ],
-            )
-        )
-    return validate_model(resolved)
+    return validate_model(Path(snapshot))
