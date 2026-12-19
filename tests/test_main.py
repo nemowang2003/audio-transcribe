@@ -96,3 +96,24 @@ class TranscribeTests(unittest.TestCase):
             ):
                 self.assertEqual(cli.run(args), 0)
             self.assertEqual(output.read_text(), "[00:00:00.000 -> 00:00:01.250] 你好\n")
+
+    def test_cli_rejects_output_aliasing_input_before_transcription(self):
+        with tempfile.TemporaryDirectory() as temp:
+            audio = Path(temp) / "original.wav"
+            audio.write_bytes(b"original recording")
+            link = Path(temp) / "output.txt"
+            link.hardlink_to(audio)
+            with audio.open("rb") as handle:
+                outputs = [audio, link]
+                fd_link = Path(f"/proc/self/fd/{handle.fileno()}")
+                if fd_link.is_symlink():
+                    outputs.append(fd_link)
+                for output in outputs:
+                    args = cli.build_parser().parse_args(
+                        ["transcribe", str(audio), "-o", str(output)]
+                    )
+                    with self.subTest(output=output), patch.object(cli, "transcribe") as run:
+                        with self.assertRaisesRegex(ValueError, "same file"):
+                            cli.run(args)
+                        run.assert_not_called()
+                        self.assertEqual(audio.read_bytes(), b"original recording")

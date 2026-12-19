@@ -76,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def check_output_path(audio: Path, output: Path | None) -> None:
+    if output is not None and output.exists() and output.samefile(audio):
+        raise ValueError("input and output refer to the same file")
+
+
 def run(args: argparse.Namespace) -> int:
     if args.command == "models":
         if args.model_command == "list":
@@ -96,6 +101,7 @@ def run(args: argparse.Namespace) -> int:
             f"device={args.device}; compute={compute_type_for(args.device)}; cache={models.cache_dir()}"
         )
         return 0
+    check_output_path(args.audio, args.output)
     result = transcribe(
         args.audio,
         model=args.model,
@@ -113,6 +119,8 @@ def run(args: argparse.Namespace) -> int:
     )
     output = render(result, args.format, args.timestamps)
     if args.output:
+        # A long transcription can outlive changes to the output path.
+        check_output_path(args.audio, args.output)
         args.output.write_text(output, encoding="utf-8")
     else:
         sys.stdout.write(output)
