@@ -1,16 +1,55 @@
 #compdef audio-transcribe
 
-function _audio-transcribe {
-  _arguments \
-    '(-h --help)'{-h,--help}'[show help]' \
-    '(-o --output)'{-o,--output}'[write text to a file]:output file:_files' \
-    '--model[model name or local directory]:model:_files -/' \
-    '--model-cache[model cache directory]:directory:_files -/' \
-    '--device[inference device]:device:(cpu cuda)' \
-    '--compute-type[CTranslate2 compute type]:compute type:' \
-    '--language[language code]:language:' \
-    '--task[transcription task]:task:(transcribe translate)' \
-    '--timestamps[include segment timestamps]' \
-    '--vad[enable voice activity detection]' \
-    '1:audio file:_files'
-}
+local -a common runtime
+common=(
+  '(-h --help)'{-h,--help}'[show help]'
+  '--model-cache[model cache directory]:directory:_files -/'
+)
+runtime=(
+  '--device[inference device]:device:(cpu cuda)'
+  '--compute-type[CTranslate2 compute type]:compute type:(auto default float16 float32 bfloat16 int8 int8_float16 int8_float32 int8_bfloat16 int16)'
+)
+
+if (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
+  _alternative 'commands:command:(transcribe check models)' 'files:audio file:_files'
+  return
+fi
+
+case $words[2] in
+  models)
+    if (( CURRENT == 3 )); then
+      _values 'model command' download check import list
+      return
+    fi
+    shift 2 words
+    (( CURRENT -= 2 ))
+    case $words[1] in
+      download) _arguments "$common[@]" '--force[download the remote model again]' '1:model:' ;;
+      check) _arguments "$common[@]" '1:model:_files -/' ;;
+      import) _arguments '1:alias:' '2:model directory:_files -/' ;;
+      list) _arguments '(-h --help)'{-h,--help}'[show help]' ;;
+    esac
+    return
+    ;;
+  check)
+    shift words
+    (( CURRENT -= 1 ))
+    _arguments "$common[@]" "$runtime[@]"
+    return
+    ;;
+  transcribe)
+    shift words
+    (( CURRENT -= 1 ))
+    ;;
+esac
+
+_arguments "$common[@]" "$runtime[@]" \
+  '(-o --output)'{-o,--output}'[write text to a file]:output file:_files' \
+  '--model[model name or local directory]:model:_files -/' \
+  '--language[language code]:language:' \
+  '--task[transcription task]:task:(transcribe translate)' \
+  '--format[output format]:format:(txt srt json)' \
+  '--beam-size[beam search width]:beam size:' \
+  '--timestamps[include segment timestamps]' \
+  '--vad[enable voice activity detection]' \
+  '1:audio file:_files'

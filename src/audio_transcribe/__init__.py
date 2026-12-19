@@ -52,9 +52,6 @@ def build_parser() -> argparse.ArgumentParser:
     audio.add_argument("audio", type=Path)
     audio.add_argument("-o", "--output", type=Path)
     audio.add_argument("--model", default=models.DEFAULT_MODEL)
-    audio.add_argument("--model-cache", type=Path, default=None)
-    audio.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
-    audio.add_argument("--compute-type")
     audio.add_argument("--language")
     audio.add_argument("--task", choices=("transcribe", "translate"), default="transcribe")
     audio.add_argument("--format", choices=("txt", "srt", "json"), default="txt")
@@ -66,13 +63,17 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("download", "check"):
         cmd = catalog.add_parser(name)
         cmd.add_argument("model", nargs="?", default=models.DEFAULT_MODEL)
+        cmd.add_argument("--model-cache", type=Path)
         if name == "download":
             cmd.add_argument("--force", action="store_true")
     cmd = catalog.add_parser("import")
     cmd.add_argument("name")
     cmd.add_argument("path", type=Path)
     check = commands.add_parser("check")
-    check.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    for cmd in (audio, check):
+        cmd.add_argument("--model-cache", type=Path)
+        cmd.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+        cmd.add_argument("--compute-type")
     return parser
 
 
@@ -91,14 +92,16 @@ def run(args: argparse.Namespace) -> int:
             print(
                 models.resolve(
                     args.model,
+                    root=args.model_cache,
                     download=args.model_command == "download",
                     force=getattr(args, "force", False),
                 )
             )
         return 0
     if args.command == "check":
+        compute = compute_type_for(args.device, args.compute_type)
         print(
-            f"device={args.device}; compute={compute_type_for(args.device)}; cache={models.cache_dir()}"
+            f"device={args.device}; compute={compute}; cache={args.model_cache or models.cache_dir()}"
         )
         return 0
     check_output_path(args.audio, args.output)

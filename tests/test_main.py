@@ -154,3 +154,25 @@ class TranscribeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "libcublas"):
                 Transcriber()
             resolve.assert_not_called()
+
+    def test_model_commands_use_explicit_cache(self):
+        for command in ("download", "check"):
+            args = cli.build_parser().parse_args(
+                ["models", command, "tiny", "--model-cache", "/other"]
+            )
+            with (
+                patch.object(cli.models, "resolve") as resolve,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cli.run(args), 0)
+                resolve.assert_called_once_with(
+                    "tiny", root=Path("/other"), download=command == "download", force=False
+                )
+
+    def test_check_reports_requested_compute_type_and_cache(self):
+        args = cli.build_parser().parse_args(
+            ["check", "--device", "cpu", "--compute-type", "auto", "--model-cache", "/other"]
+        )
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.run(args), 0)
+        self.assertIn("device=cpu; compute=auto; cache=/other", output.getvalue())
