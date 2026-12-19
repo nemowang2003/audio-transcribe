@@ -22,6 +22,14 @@ class Transcript:
     language: str
 
 
+def _check_cuda_libraries() -> None:
+    """Probe the locked wheel's lazy dependencies without requiring a GPU."""
+    if sys.platform.startswith("linux"):
+        import ctypes
+
+        ctypes.CDLL("libcublas.so.12")
+
+
 def compute_type_for(device: str = "cuda", compute_type: str | None = None) -> str:
     if device not in ("cuda", "cpu"):
         raise ValueError(f"unsupported device: {device}; use cuda or cpu")
@@ -34,11 +42,8 @@ def compute_type_for(device: str = "cuda", compute_type: str | None = None) -> s
         supported = ctranslate2.get_supported_compute_types(device)
         if selected not in ("auto", "default") and selected not in supported:
             raise RuntimeError(f"unsupported {device.upper()} compute type: {selected}")
-        if device == "cuda" and sys.platform.startswith("linux"):
-            # The locked Linux wheel loads cuBLAS lazily, after device detection.
-            import ctypes
-
-            ctypes.CDLL("libcublas.so.12")
+        if device == "cuda":
+            _check_cuda_libraries()
     except (RuntimeError, OSError) as error:
         if device == "cpu":
             raise

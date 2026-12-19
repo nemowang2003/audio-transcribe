@@ -85,7 +85,16 @@ On Nix, `nix run .#cuda` includes CUDA
 runtime libraries; `nix run . -- … --device cpu` uses the portable CPU build.
 CUDA packaging currently supports x86_64 Linux, including NixOS WSL. The flake
 exports `lib.mkPackage { pkgs; python; cudaSupport; }` using the caller's Python
-version (Python 3.14 by default). Its `virtualenv` attribute provides a Python
+version (Python 3.14 by default).
+
+The CUDA package, `nix develop .#cuda` and downstream calls to
+`lib.mkPackage { inherit pkgs; cudaSupport = true; }` all use
+`pkgs.cudaPackages_12` for the locked CTranslate2 wheel. The caller can keep
+CUDA 13 as its system default. Enable unfree packages in the calling package
+set and provide an NVIDIA driver on the host. Building the CUDA wrapper
+checks that cuBLAS loads from its packaged libraries without needing a GPU.
+
+The package's `virtualenv` attribute provides a Python
 interpreter with the SDK and all runtime dependencies; `sdk` and `pythonSet`
 expose the underlying pyproject.nix package and package set.
 Nix packaging uses uv2nix to read `pyproject.toml` and `uv.lock`, preferring the

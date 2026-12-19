@@ -54,7 +54,9 @@
         venv = virtualenv;
         package = pythonSet.audio-transcribe;
       };
-      runtime-path = pkgs.lib.makeLibraryPath [pkgs.cudaPackages.cuda_cudart pkgs.cudaPackages.libcublas pkgs.cudaPackages.libcurand pkgs.cudaPackages.cudnn];
+      # The locked CTranslate2 wheel loads cuBLAS 12 even when the caller
+      # follows a nixpkgs revision whose default CUDA toolkit is newer.
+      runtime-path = pkgs.lib.makeLibraryPath (with pkgs.cudaPackages_12; [cuda_cudart libcublas libcurand cudnn]);
     in
       application.overrideAttrs (old: {
         nativeBuildInputs = old.nativeBuildInputs ++ [pkgs.installShellFiles] ++ pkgs.lib.optionals cudaSupport [pkgs.makeWrapper];
@@ -62,6 +64,10 @@
           installShellCompletion --zsh ${self}/_audio-transcribe
         '';
         postFixup = pkgs.lib.optionalString cudaSupport ''
+          # Exercise the SDK's library check using only the packaged runtime.
+          LD_LIBRARY_PATH="${runtime-path}" ${virtualenv}/bin/python -c \
+            'from audio_transcribe.sdk import _check_cuda_libraries; _check_cuda_libraries()'
+
           # mkApplication symlinks the entry point into the immutable virtualenv.
           rm "$out/bin/audio-transcribe"
           makeWrapper ${virtualenv}/bin/audio-transcribe "$out/bin/audio-transcribe" \
