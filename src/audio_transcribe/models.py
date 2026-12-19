@@ -31,19 +31,70 @@ def registry_path() -> Path:
 
 def registered_models() -> dict[str, str]:
     path = registry_path()
-    return json.loads(path.read_text()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    entries = _read_json(path)
+    if not isinstance(entries, dict) or not all(
+        isinstance(value, str) and Path(value).expanduser().is_absolute()
+        for value in entries.values()
+    ):
+        raise ValueError(
+            f"invalid model registry {path}: expected aliases mapped to absolute paths"
+        )
+    return entries
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"invalid JSON in {path}: {error}") from error
 
 
 def validate_model(path: Path) -> Path:
-    if not (path / "model.bin").is_file() or not (path / "config.json").is_file():
-        raise ValueError(f"incomplete Whisper model: {path}")
+    """Check the local files without loading the model or fetching a tokenizer."""
+    weights = path / "model.bin"
+    for file in (weights, path / "config.json", path / "tokenizer.json"):
+        if not file.is_file():
+            raise ValueError(f"incomplete Whisper model: missing {file}")
+
+    # CTranslate2 stores the binary version, length-prefixed spec name,
+    # revision and variable count before the tensors.
+    with weights.open("rb") as handle:
+        header = handle.read(26)
+    if len(header) < 26 or header[4:18] != b"\x0c\0WhisperSpec\0" or weights.stat().st_size <= 26:
+        raise ValueError(f"invalid CTranslate2 Whisper weights: {weights}")
+
+    for name in ("config.json", "tokenizer.json", "preprocessor_config.json"):
+        file = path / name
+        if name == "preprocessor_config.json" and not file.exists():
+            continue
+        data = _read_json(file)
+        if (
+            not isinstance(data, dict)
+            or not data
+            or (name == "tokenizer.json" and not data.get("model"))
+        ):
+            raise ValueError(f"invalid Whisper model file: {file}")
+
+    vocabulary = path / "vocabulary.json"
+    if vocabulary.is_file():
+        tokens = _read_json(vocabulary)
+        if (
+            not isinstance(tokens, list)
+            or not tokens
+            or not all(isinstance(t, str) for t in tokens)
+        ):
+            raise ValueError(f"invalid Whisper vocabulary: {vocabulary}")
+    else:
+        text = path / "vocabulary.txt"
+        if not text.is_file() or not text.stat().st_size:
+            raise ValueError(f"incomplete Whisper model: missing {vocabulary} or vocabulary.txt")
     return path.resolve()
 
 
 def register(name: str, path: Path) -> Path:
-    path = path.expanduser().resolve()
-    if not (path / "model.bin").is_file() or not (path / "config.json").is_file():
-        raise ValueError(f"not a CTranslate2 Whisper model directory: {path}")
+    path = validate_model(path.expanduser())
     target = registry_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(target) + ".lock"):

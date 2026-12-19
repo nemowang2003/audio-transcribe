@@ -10,6 +10,15 @@ from unittest.mock import patch
 from audio_transcribe import models
 
 
+def make_model(path: Path) -> Path:
+    path.mkdir(exist_ok=True)
+    (path / "model.bin").write_bytes(b"\x06\0\0\0\x0c\0WhisperSpec\0" + b"\x01\0\0\0" * 3)
+    (path / "config.json").write_text('{"suppress_ids": []}')
+    (path / "tokenizer.json").write_text('{"model": {"type": "BPE"}}')
+    (path / "vocabulary.json").write_text('["token"]')
+    return path
+
+
 def register_in_process(target: Path, model: Path, name: str) -> None:
     read = models.registered_models
 
@@ -41,10 +50,7 @@ class ModelTests(unittest.TestCase):
     def test_import_reuses_files_without_copy(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            model = root / "existing"
-            model.mkdir()
-            (model / "model.bin").touch()
-            (model / "config.json").write_text("{}")
+            model = make_model(root / "existing")
             with patch(
                 "audio_transcribe.models.registry_path", return_value=root / "registry.json"
             ):
@@ -54,7 +60,7 @@ class ModelTests(unittest.TestCase):
 
     def test_reject_incomplete_import(self):
         with tempfile.TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(ValueError, "not a CTranslate2"):
+            with self.assertRaisesRegex(ValueError, "incomplete Whisper model"):
                 models.register("bad", Path(temp))
 
     def test_cached_models_require_all_model_files(self):
@@ -76,17 +82,14 @@ class ModelTests(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(ValueError, "incomplete Whisper model"):
                         models.resolve("large-v3", download=download)
-                    (snapshot / "model.bin").touch()
+                    make_model(snapshot)
                     self.assertEqual(models.resolve("large-v3", download=download), snapshot)
                     (snapshot / "model.bin").unlink()
 
     def test_concurrent_imports_preserve_all_registrations(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            model = root / "model"
-            model.mkdir()
-            (model / "model.bin").touch()
-            (model / "config.json").write_text("{}")
+            model = make_model(root / "model")
             target = root / "registry.json"
             names = [f"model-{i}" for i in range(12)]
             with ProcessPoolExecutor(
@@ -102,10 +105,7 @@ class ModelTests(unittest.TestCase):
     def test_failed_replace_keeps_registry_and_cleans_temporary_file(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            model = root / "model"
-            model.mkdir()
-            (model / "model.bin").touch()
-            (model / "config.json").write_text("{}")
+            model = make_model(root / "model")
             target = root / "registry.json"
             with patch.object(models, "registry_path", return_value=target):
                 models.register("existing", model)
@@ -114,3 +114,48 @@ class ModelTests(unittest.TestCase):
                         models.register("new", model)
                 self.assertEqual(models.registered_models(), {"existing": str(model)})
             self.assertEqual(list(root.glob("*.tmp")), [])
+
+    def test_corrupt_or_incomplete_models_are_rejected_before_registration_and_use(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "registry.json"
+            for filename, contents in (
+                ("model.bin", b""),
+                ("model.bin", b"not a model" * 10),
+                ("config.json", b"{}"),
+                ("config.json", b"{"),
+                ("tokenizer.json", None),
+                ("tokenizer.json", b"[]"),
+                ("vocabulary.json", None),
+                ("vocabulary.json", b"[]"),
+            ):
+                with (
+                    self.subTest(filename=filename, contents=contents),
+                    patch.object(models, "registry_path", return_value=target),
+                ):
+                    model = make_model(root / "model")
+                    if contents is None:
+                        (model / filename).unlink()
+                    else:
+                        (model / filename).write_bytes(contents)
+                    with self.assertRaisesRegex(ValueError, filename):
+                        models.register("broken", model)
+                    self.assertFalse(target.exists())
+                    with self.assertRaisesRegex(ValueError, filename):
+                        models.resolve(str(model), download=False)
+
+    def test_bad_registry_is_reported_without_overwriting_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "models.json"
+            model = make_model(Path(temp) / "model")
+            for data in ("[]", "{", '{"name": null}', '{"name": ""}', '{"name": "org/repo"}'):
+                with (
+                    self.subTest(data=data),
+                    patch.object(models, "registry_path", return_value=target),
+                ):
+                    target.write_text(data)
+                    with self.assertRaisesRegex(ValueError, "models.json"):
+                        models.resolve("name", download=False)
+                    with self.assertRaisesRegex(ValueError, "models.json"):
+                        models.register("new", model)
+                    self.assertEqual(target.read_text(), data)
